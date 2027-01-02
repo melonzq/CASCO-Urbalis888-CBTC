@@ -101,6 +101,12 @@ namespace Urbalis888 {
         public static int AtoBrakeNotchStepUp = 3;
         /// <summary>扩展制动档位每次最多减档数。</summary>
         public static int AtoBrakeNotchStepDown = 2;
+        /// <summary>是否启用低速最大牵引级位限制（0 km/h 时约 25% 最大档，线性放开到结束速度）。</summary>
+        public static bool AtoLowSpeedPowerLimit = true;
+        /// <summary>低速牵引限制的结束速度 [km/h]；达到该速度后不限制牵引档位。</summary>
+        public static double AtoLowSpeedPowerLimitEndSpeed = 15.0;
+        /// <summary>0 km/h 时最大牵引档位占最大档位的比例（默认 0.25；参考 bve-autopilot-lib）。</summary>
+        public static double AtoLowSpeedPowerLimitStartRatio = 0.25;
 
         public static double ReverseStepDistance = 5;
 
@@ -461,6 +467,11 @@ namespace Urbalis888 {
             dict.Cfg("ato.brakenotchstepdown", ref AtoBrakeNotchStepDown);
             if (AtoBrakeNotchStepDown < 1) AtoBrakeNotchStepDown = 1;
             if (AtoBrakeNotchStepDown > 62) AtoBrakeNotchStepDown = 62;
+            dict.Cfg("ato.lowspeedpowerlimit", ref AtoLowSpeedPowerLimit);
+            dict.Cfg("ato.lowspeedpowerlimitendspeed", ref AtoLowSpeedPowerLimitEndSpeed);
+            AtoLowSpeedPowerLimitEndSpeed = Clamp(AtoLowSpeedPowerLimitEndSpeed, 1.0, 80.0);
+            dict.Cfg("ato.lowspeedpowerlimitstartratio", ref AtoLowSpeedPowerLimitStartRatio);
+            AtoLowSpeedPowerLimitStartRatio = Clamp(AtoLowSpeedPowerLimitStartRatio, 0.05, 1.0);
         }
 
         private static double Clamp(double value, double min, double max) {

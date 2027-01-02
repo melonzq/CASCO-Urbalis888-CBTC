@@ -243,6 +243,9 @@ namespace Urbalis888 {
                     + $"coast={Config.AtoCoasting} "
                     + $"(enter={Config.AtoCoastEnterBand:F2}, band={Config.AtoCoastBand:F2}, "
                     + $"maxRefRate={Config.AtoCoastMaxReferenceRate:F2}), "
+                    + $"lowSpeedPowerLimit={Config.AtoLowSpeedPowerLimit} "
+                    + $"(end={Config.AtoLowSpeedPowerLimitEndSpeed:F1}km/h, "
+                    + $"startRatio={Config.AtoLowSpeedPowerLimitStartRatio:F2}), "
                     + $"stopLookahead={Config.AtoStopLookaheadSeconds:F2}s, "
                     + $"stopMargin={Config.AtoStopMarginMeters:F2}m, "
                     + $"stopGuardRatio={Config.AtoStopGuardRatio:F2}, "
@@ -391,6 +394,17 @@ namespace Urbalis888 {
                 lastDriveDirection = 1;
             }
             var requestedNotch = desiredNotch;
+            // 低速最大牵引级位限制（参考 bve-autopilot-lib 的 出力力行ノッチ）：
+            // 启动时限制最大牵引档位并随速度线性放开，避免 ATO 在低速满牵引启动；
+            // 只限制牵引档位，不影响制动；达到 endSpeed 后不再限制。
+            var lowSpeedPowerCap = desiredNotch > 0
+                ? GetLowSpeedPowerCap(Math.Abs(speed), tractionNotches,
+                    firstAtoPowerNotch, extendedTractionActive)
+                : 0;
+            if (lowSpeedPowerCap > 0 && desiredNotch > lowSpeedPowerCap)
+            {
+                desiredNotch = lowSpeedPowerCap;
+            }
 
             // 档位变化限制：
             //  - 常规制动档位仍每次最多移动 1 档；
@@ -490,7 +504,8 @@ namespace Urbalis888 {
                 PluginLog.Write($"ATO档位变化: speed={speed:F1}, rec={recSpeed:F1}, "
                     + $"target={controlTargetSpeed:F1}, "
                     + $"accel={acceleration:F2}, rawAccel={rawAcceleration:F2}, "
-                    + $"desired={requestedNotch}, output={outputNotch}, "
+                    + $"desired={requestedNotch}, powerCap={lowSpeedPowerCap}, "
+                    + $"output={outputNotch}, "
                     + $"coast={coastingActive}");
             }
             return outputNotch;
@@ -513,22 +528,7 @@ namespace Urbalis888 {
 
             // 优先使用 BVE 车辆实际生效的 PressureRates，保证档位压力比例与车辆一致；
             // 仅在车辆参数不可读时，才使用配置中的 brakepressurerates 覆盖值。
-            double[] rates = null;
-            var ratesFromConfig = false;
-            try
-            {
-                rates = Urbalis888Ats.Scenario?.Vehicle?.Instruments?
-                    .BrakeSystem?.BrakeController?.PressureRates;
-            }
-            catch
-            {
-                // 非 EC/SMEE 制动方式或场景切换期间无法读取时尝试配置值。
-            }
-            if (rates == null || rates.Length <= brakeNotches + 1)
-            {
-                rates = Config.BrakePressureRates;
-                ratesFromConfig = rates != null;
-            }
+            var rates = GetBrakePressureRates(brakeNotches, out var ratesFromConfig);
 
             if (rates == null || rates.Length <= brakeNotches + 1)
             {
@@ -602,6 +602,132 @@ namespace Urbalis888 {
         }
 
         /// <summary>
+        /// 读取车辆实际生效的制动压力率；车辆不可读或条目不足（需覆盖到非常制动档）时，
+        /// 回退到配置 brakepressurerates。返回值可直接按档位序号索引。
+        /// </summary>
+        private static double[] GetBrakePressureRates(int brakeNotches, out bool ratesFromConfig)
+        {
+            ratesFromConfig = false;
+            double[] rates = null;
+            try
+            {
+                rates = Urbalis888Ats.Scenario?.Vehicle?.Instruments?
+                    .BrakeSystem?.BrakeController?.PressureRates;
+            }
+            catch
+            {
+                // 非 EC/SMEE 制动方式或场景切换期间无法读取时尝试配置值。
+            }
+            if (rates == null || rates.Length <= brakeNotches + 1)
+            {
+                rates = Config.BrakePressureRates;
+                ratesFromConfig = rates != null;
+            }
+            return rates;
+        }
+
+        /// <summary>
+        /// ATO 停稳/开门保持制动档位：
+        /// - 车辆提供有效扩展制动档位（PressureRates 在非常制动档之后仍有条目且配置启用扩展）时，
+        ///   解析为扩展档位而不是直接使用手动 B4；目标压力取“B4 压力”和“最大常用制动压力的
+        ///   50%”中的较大者，并保证选中档位压力严格大于 50%（有满足条件的扩展档时）；
+        /// - 无扩展档位或压力率不可用时，回退到手动 B4（车辆制动档位不足时取最大常用档）。
+        /// 返回值仍是 ATS 手柄序号：常规档 1..BrakeNotches，扩展档为 BrakeNotches+2 起。
+        /// </summary>
+        internal static int ResolveHoldBrakeNotch(int brakeNotches)
+        {
+            brakeNotches = Math.Max(1, brakeNotches);
+            var fallback = Math.Min(4, brakeNotches);
+            if (Config.ExtendedBrakeNotches <= 0) return fallback;
+
+            var rates = GetBrakePressureRates(brakeNotches, out _);
+            if (rates == null || rates.Length <= brakeNotches + 1) return fallback;
+            var serviceMaximum = rates[brakeNotches];
+            if (double.IsNaN(serviceMaximum) || double.IsInfinity(serviceMaximum)
+                || serviceMaximum <= 0) return fallback;
+            var extendedCount = Math.Min(Config.ExtendedBrakeNotches,
+                Math.Max(0, rates.Length - (brakeNotches + 2)));
+            if (extendedCount <= 0) return fallback;
+            var holdRate = rates[fallback];
+            if (double.IsNaN(holdRate) || double.IsInfinity(holdRate)
+                || holdRate <= 0) return fallback;
+
+            // 停车保持只需大于最大常用制动压力的 50%（同时不低于原 B4 压力）；
+            // 在扩展档区间内先找最接近目标压力的档位，并确保其严格大于 50%。
+            var minHoldRate = 0.5 * serviceMaximum;
+            var targetRate = Math.Max(holdRate, minHoldRate);
+            var firstIndex = brakeNotches + 2;
+            var lastIndex = Math.Min(firstIndex + extendedCount - 1, rates.Length - 1);
+            if (TryResolveBrakeNotch(targetRate / serviceMaximum, brakeNotches, 0,
+                    out var notch)
+                && notch >= firstIndex && notch <= lastIndex
+                && rates[notch] > minHoldRate + 1e-9)
+            {
+                return notch;
+            }
+            // 最近档位未严格超过 50% 时，选扩展区间内首个超过 50% 的档位。
+            for (var i = firstIndex; i <= lastIndex; i++)
+            {
+                var rate = rates[i];
+                if (!double.IsNaN(rate) && !double.IsInfinity(rate)
+                    && rate > minHoldRate + 1e-9)
+                    return i;
+            }
+            // 扩展档位全部不高于 50% 时仍使用扩展档（取压力最大者），
+            // 只有扩展区间没有有效压力率时才退回手动 B4。
+            var bestExtended = -1;
+            var bestExtendedRate = 0.0;
+            for (var i = firstIndex; i <= lastIndex; i++)
+            {
+                var rate = rates[i];
+                if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= bestExtendedRate)
+                    continue;
+                bestExtendedRate = rate;
+                bestExtended = i;
+            }
+            if (bestExtended >= 0) return bestExtended;
+            return fallback;
+        }
+
+        /// <summary>
+        /// 判断当前制动手柄档位是否应由 ATO 保持制动覆盖（只加强，不削弱既有制动）：
+        /// - 手动/非常紧急制动（BrakeNotches+1）永不覆盖，避免把 EB 降成扩展常用制动；
+        /// - 保持档为常规档时沿用数值比较（当前档位更轻才覆盖）；
+        /// - 保持档为扩展档时按实际 PressureRates 比较压力：当前压力不高于保持压力
+        ///   （含 2% 最大常用制动容差）才覆盖，包括把等价压力但属于手动档的 B4 换成扩展档；
+        ///   当前已是更强的手动/扩展制动时保持原档，不因扩展档序号较大而误判为“更重”。
+        /// </summary>
+        internal static bool ShouldApplyAtoHoldBrakeNotch(int currentBrakeNotch,
+            int holdBrakeNotch, int brakeNotches)
+        {
+            brakeNotches = Math.Max(1, brakeNotches);
+            if (currentBrakeNotch == brakeNotches + 1) return false;
+            var firstExtendedBrake = brakeNotches + 2;
+            if (holdBrakeNotch < firstExtendedBrake)
+                return currentBrakeNotch < holdBrakeNotch;
+
+            var rates = GetBrakePressureRates(brakeNotches, out _);
+            if (rates != null && holdBrakeNotch < rates.Length
+                && currentBrakeNotch >= 0 && currentBrakeNotch < rates.Length)
+            {
+                var serviceMaximum = rates[brakeNotches];
+                var currentRate = rates[currentBrakeNotch];
+                var holdRate = rates[holdBrakeNotch];
+                if (!double.IsNaN(serviceMaximum) && !double.IsInfinity(serviceMaximum)
+                    && serviceMaximum > 0
+                    && !double.IsNaN(currentRate) && !double.IsInfinity(currentRate)
+                    && !double.IsNaN(holdRate) && !double.IsInfinity(holdRate))
+                {
+                    // 2% 最大常用制动压力容差：允许把压力等价的手动 B4 换成扩展保持档，
+                    // 同时保留压力明显更强的既有制动。
+                    return currentRate <= holdRate + 0.02 * serviceMaximum;
+                }
+            }
+            // 压力率不可用时的保守回退：仅当前为 0 档或明显轻于保持目标 B4 的常规档时覆盖。
+            return currentBrakeNotch < Math.Min(4, brakeNotches);
+        }
+
+        /// <summary>
         /// 把手动牵引档位映射为 ATS 输出档位，用于扩展牵引时保持原手动档位的牵引力。
         /// 仅在启用扩展牵引且配置了映射时生效；未覆盖的档位保持在最后一个映射值。
         /// </summary>
@@ -658,6 +784,31 @@ namespace Urbalis888 {
                 Math.Min(configuredExtendedPowerNotches, vehiclePowerSteps));
             extendedTractionActive = effective > manualPowerNotches;
             return effective;
+        }
+
+        /// <summary>
+        /// 低速最大牵引档位上限（参考 bve-autopilot-lib 的 出力力行ノッチ）：
+        /// 速度低于 endSpeed（默认 15 km/h）时，最大允许档位按
+        /// startRatio + (1-startRatio) * speed/endSpeed 线性放开，
+        /// 即 0 km/h 时约为最大档位的 25%，到 endSpeed 时放开到 100%；
+        /// 速度达到/超过 endSpeed 或关闭该功能时返回 0（表示不限制）。
+        /// 扩展牵引兼容布局下 ATO 不能使用手动曲线，因此上限不低于 firstAtoPowerNotch。
+        /// </summary>
+        internal static int GetLowSpeedPowerCap(double speed, int tractionNotches,
+            int firstAtoPowerNotch, bool extendedTractionActive)
+        {
+            if (!Config.AtoLowSpeedPowerLimit) return 0;
+            var endSpeed = Config.AtoLowSpeedPowerLimitEndSpeed;
+            if (endSpeed <= 0 || speed >= endSpeed) return 0;
+            tractionNotches = Math.Max(1, tractionNotches);
+            var startRatio = Math.Max(0.0, Math.Min(1.0,
+                Config.AtoLowSpeedPowerLimitStartRatio));
+            var ratio = startRatio + (1.0 - startRatio)
+                * Math.Max(0.0, Math.Min(1.0, speed / endSpeed));
+            var cap = Math.Max(1, (int)Math.Ceiling(tractionNotches * ratio));
+            if (extendedTractionActive)
+                cap = Math.Max(cap, Math.Max(1, firstAtoPowerNotch));
+            return Math.Min(tractionNotches, cap);
         }
 
         /// <summary>

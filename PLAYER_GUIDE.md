@@ -149,7 +149,7 @@ A1/A2/B1/B2 等是 BVE 的 ATS 键位名称，不是键盘字母键。`F9` / `F1
 - 车门打开后至少等待 `doorcloserequestdelay`（默认且最小 5 秒）才允许发出自动关门请求或显示请求关门图标；CBTC 且 AA 时到点直接请求车辆侧关门，不显示 M6 请求关门图标。
 - 停车窗、门使能和 AM/AA 自动开门要求车辆严格零速；每个停站自动开门只触发一次，原地切换 BM/CBTC 或门模式不会再次触发；自动开门在零速停准后等待 `autodooropendelay`（默认 1000 ms）再请求。
 - 驾驶室未激活（钥匙关闭）时，车辆侧手动和自动开关门均无效。
-- **开门施加制动 / ATO 停稳保持制动**：仅在 ATO 有效（AM 模式且无 ATP 紧急制动/ATB 到达 EB 干预）时输出；ATO 停稳后控制脱开、等待下一次 ATO 启动或司机接管期间持续输出保持制动（默认 B4，车辆制动档位不足时取最大常用档），并反映在车辆侧接口 `ATOBrakeNotch`；再次接通 ATO（下一次触发控制）或转 CM/RM 后不再保持。**RM/CM 下即使开门，ATC 也不会强制施加该制动**，司机手动制动手柄不受覆盖。
+- **开门施加制动 / ATO 停稳保持制动**：仅在 ATO 有效（AM 模式且无 ATP 紧急制动/ATB 到达 EB 干预）时输出；ATO 停稳后控制脱开、等待下一次 ATO 启动或司机接管期间持续输出保持制动，并反映在车辆侧接口 `ATOBrakeNotch`。**有扩展制动档位且压力率可用时使用扩展档位**（保持压力大于最大常用制动的 50%，且不低于原 B4 压力；如 E217 为 B25，压力 0.516 > 50%）；无扩展档位或压力率不可用时回退手动 B4（车辆制动档位不足时取最大常用档）。再次接通 ATO（下一次触发控制）或转 CM/RM 后不再保持。**RM/CM 下即使开门，ATC 也不会强制施加该制动**，司机手动制动手柄不受覆盖。
 
 ### 2.4 钥匙、手柄与 ATC 初始化
 
@@ -238,11 +238,12 @@ A1/A2/B1/B2 等是 BVE 的 ATS 键位名称，不是键盘字母键。`F9` / `F1
 - 越过信号机后按 RM 只确认越界并清除 EB；需通过前方信号机并重新完成头部识别才可升级 CBTC。
 - CBTC 追车进入前车占用的闭塞时降级通信 BM：占用期间不授予向前移动授权，按无授权显示（EB 干预 3 km/h、推荐 0），不按超速或“越过信号机”处理。
 - 进入 BM 时若尚未取得有效 MA，EB 干预 3 km/h、推荐 0，但不显示“无 ATC 授权开门”。
+- 已定位且取得主/填充应答器授权的 BM 保持实际 BM 推荐/EB 曲线，不因尚未完成 CBTC 头部识别而强制显示 EB 3 km/h、推荐 0；只有未定位/未识别且无 BM 点式授权时才按 EB 3 km/h 初始限制显示。
 - BM/IXL 不显示轨旁站台计划信息：扣车、允许发车、请求关门、DEP 倒计时、发车时间、下一站和终点站均不显示（下一站 `---`，终点站/目的地 `--`）；车次号和目的地仅在已定位、已识别且通信有效时显示。
 
 ### 3.5 紧急制动
 
-- 实际速度超过 EB 干预速度指针（按 DMI 显示值）即触发紧急制动。
+- 实际速度超过 EB 干预速度指针（按 DMI 显示值）即触发紧急制动。最终显示/覆盖后的有效 EB 干预速度（如未定位/未识别、BM 初始无授权时的 3 km/h，或强制显示的 0 km/h）同样会实际执行：若超速检查使用的是覆盖前的较大速度，仍由最终有效干预速度兜底立即施加并保持自动 EB（日志 `自动紧急制动` 的 `finalOverSpeed=True`），不再出现“显示 0/3 限制却可继续行车”。
 - 越过移动授权终点后，只要列车仍在终点之外且 EB 为 ATC 自动触发，即使速度降到 0 也不会自动解除。
 - 最终 ATP EB 干预速度为 0，或扣车站内列车开始真实移动（>0.5 km/h）时，由 ATC 施加并保持紧急制动。扣车停稳显示时 EB 干预速度归 0 仅用于显示/防护限速，**不作为自动 EB 的触发源**；接近停车点或停稳时的 0~0.5 km/h 速度抖动不会误触发扣车 EB。自动 EB、超速 EB 触发与缓解均写入车辆插件日志（见 7.2）。
 - 司机手动施加 EB 后，在停稳前将制动手柄退回非紧急制动位即可缓解手动 EB；其他自动 EB 原因仍按各自条件保持。
@@ -353,6 +354,7 @@ departureallowleadseconds = 5
 - **不惰行的场合**：推荐速度正在下降（进站停车曲线、区间限速曲线，`recAccel < -coastmaxreferencerate`）、目标速度仍在上升（尚未到速）、需要制动或速度超过目标时，ATO 不进入/立即退出惰行并正常跟踪/制动；到速稳定后即使前馈仍为小幅正值也会及时回 0 档。因此进站末段仍按推荐速度曲线控制，不会因为节能而冲过停车点。`coasting = false` 可完全关闭惰行。
 - **停车末段平滑**：进站推荐速度仍是 `v = √(2·a_recommend·s)`；ATO 对控制目标下降改为一阶低通（`controltargetfallseconds`），只对超过 `controltargetdropband` 的突降立即跟随；同时用 `accelslewrate` 限制目标加速度变化率。旧停车保护在名义曲线最后几厘米仍会要求接近满制动的问题已修正：默认 `stopmarginmeters = 0` 时，名义 2 km/h/s 曲线所需减速度远低于 `stopguardratio` 阈值，停车保护不会在最后几厘米误触发；一旦保护因真正过快/越过停车点介入，会绕过限斜率/惰行/逐级加档直接输出最大常用制动档，优先保证停车安全。
 - **制动档位防抖**：制动档位带滞回（`brakenotchhysteresis`，默认 5% 最大常用制动压力）和最短保持（`brakenotchminholdms`，默认 250 ms，仅抑制向更轻制动档的减档，降到 0 档不限制）；扩展制动档位从最轻档开始按 `brakenotchstepup/down`（默认 3/2 档）逐级施加和缓解，不再一次跳到高制动档。常规 8 档制动仍每次最多移动 1 档。
+- **低速最大牵引级位限制（默认开启）**：参考 `bve-autopilot-lib` 的 `出力力行ノッチ`，ATO 起动时按速度限制最大牵引档位——0 km/h 最多约 25% 最大牵引档，随速度线性放开，15 km/h 达到 100% 后不再限制；避免 ATO 一起步就满牵引。参数为 `[ato]` 的 `lowspeedpowerlimit` / `lowspeedpowerlimitendspeed` / `lowspeedpowerlimitstartratio`，见 [CONFIG_REFERENCE.md 的 `[ato]` 段](CONFIG_REFERENCE.md#ato)。E217 扩展牵引（6..31）在 0 km/h 最多 P8，7.5 km/h 约为 P20，15 km/h 起放开到 P31；只限制牵引档位，不影响制动。日志 `ATO档位变化` 的 `powerCap` 为当前上限（0 表示未限制）。
 - 所有时间常数与上述参数集中在 `UrbalisConfig.ini` 的 **`[ato]`** 段，默认值见 [CONFIG_REFERENCE.md 的 `[ato]` 段](CONFIG_REFERENCE.md#ato)。首次 ATO 控制会写日志 `ATO调参: ...`，惰行状态变化写 `ATO惰行: active=True/False, ...`，便于确认参数与行为。
 
 ### ATO 扩展制动档位
@@ -370,6 +372,8 @@ ATO 制动时按车辆 `PressureRates` 中各档位的压力比例选档。若�
 `extendedbrakenotches` 是唯一开关：`0` 时不使用扩展档；`N` 时只用非常制动档后的前 N 个条目，非常制动档本身不由 ATO 使用；N 超过实际数量时截断，没有扩展条目时回退常规常用制动档。配置只在插件启动时读取，修改后须重启 BVE/场景。开启日志后，首次 ATO 制动会记录常规档位数、`PressureRates` 项数、配置扩展数和实际扩展数。
 
 tm10000 车辆已包含 31 个扩展值，无需改动车辆：`[operation]` 中设 `extendedbrakenotches = 31`、`brakepressurerates =`（留空）、`maxservicedeceleration = -3.5`。
+
+**ATO 保持制动优先使用扩展档位**：当车辆提供有效扩展制动档位（`extendedbrakenotches > 0` 且 `PressureRates` 可用）时，ATO 停稳/开门保持制动不再直接使用手动 B4，而是解析为扩展档位：目标压力取“原 B4 压力”和“最大常用制动压力的 50%”中的较大者，并保证选中扩展档压力严格大于 50%（E217 为 B25，压力 0.516 > 50%；扩展档全部不高于 50% 时取压力最大的扩展档）；无扩展档位或压力率不可用时回退 B4。保持制动只加强、不削弱既有制动：手动 EB 档（非常制动位）永不被覆盖，当前压力更强的手动/扩展档保持原档；压力等价的手动 B4 会替换为扩展保持档。日志 `ATO保持制动` 的 `notch` 在扩展档位时带 `(扩展)` 后缀。
 
 ### ATO 扩展牵引档位
 
@@ -478,14 +482,14 @@ BmBlock: currentBlock=... occupied by preceding train, ...
 在 `UrbalisConfig.ini` 中设 `[general] logfile = true`，日志位于 `Urbalis888 插件目录/urbalis888-plugin.log`，每个场景有分隔标题。与 ATO 扩展档位相关的关键行：
 
 ```text
-ATO调参: feedforward=2.00s, speedResponse=1.60s, notchInterval=120ms, accelDeadband=0.12, dirSwitch=0.40, targetRise=1.20s, targetFall=0.20s, targetDropBand=2.00, coast=True (enter=0.50, band=2.00, maxRefRate=0.20), stopLookahead=0.10s, stopMargin=0.00m, stopGuardRatio=0.90, accelSlew=2.00, brakeHyst=0.05, brakeHold=250ms, brakeStep=3/2
+ATO调参: feedforward=2.00s, speedResponse=1.60s, notchInterval=120ms, accelDeadband=0.12, dirSwitch=0.40, targetRise=1.20s, targetFall=0.20s, targetDropBand=2.00, coast=True (enter=0.50, band=2.00, maxRefRate=0.20), lowSpeedPowerLimit=True (end=15.0km/h, startRatio=0.25), stopLookahead=0.10s, stopMargin=0.00m, stopGuardRatio=0.90, accelSlew=2.00, brakeHyst=0.05, brakeHold=250ms, brakeStep=3/2
 ATO惰行: active=True, speed=69.9, rec=70.0, target=70.0, coastEnter=0.50, coastBand=2.00
 ATO制动档位: 常规=8, 压力率=41项(BVE车辆), 配置扩展=31, 实际扩展=31
 ATO牵引档位: 手动=5, 车辆牵引曲线=31, 配置扩展=31, 实际使用=31, 模式=扩展, ATO牵引档位范围=6..31, 手动映射=[]
-ATO档位变化: speed=68.1, rec=70.0, target=70.0, accel=0.52, rawAccel=1.19, desired=2, output=1, coast=False
+ATO档位变化: speed=68.1, rec=70.0, target=70.0, accel=0.52, rawAccel=1.19, desired=2, powerCap=0, output=1, coast=False
 ATO控制状态: controlling=true, driveMode=AM, atoEngaged=true, ebState=None, speed=...
-ATO保持制动: active=true, doorOpen=False, stoppedWaiting=True, driveMode=AM, notch=4
-自动紧急制动: speed=..., ebSpeed=..., ebZeroTrigger=..., holdDisplayZero=..., holdAtStopMoving=..., overrun=..., hold=..., stopped=..., arrived=..., location=..., stop=..., MA=..., level=..., driveMode=...
+ATO保持制动: active=true, doorOpen=False, stoppedWaiting=True, driveMode=AM, notch=25(扩展)
+自动紧急制动: speed=..., ebSpeed=..., ebZeroTrigger=..., finalOverSpeed=..., holdDisplayZero=..., holdAtStopMoving=..., overrun=..., hold=..., stopped=..., arrived=..., location=..., stop=..., MA=..., level=..., driveMode=...
 超速紧急制动: speed=..., ebSpeed=..., level=..., driveMode=..., location=..., MA=...
 紧急制动缓解: speed=..., level=..., driveMode=..., location=...
 发车指示: state=Allowed, remaining=4.2s, doorOpenedAtStation=True, arrived=True, virtualStopped=False, requiresDoorOpen=True, hold=False, atbTransient=False
@@ -504,10 +508,10 @@ SoundFactory loaded: 8 sounds
 - `ATO制动档位` / `ATO牵引档位` 在首次进入相应控制时输出一次，用于确认车辆压力表/功率曲线数量与扩展配置匹配；
 - `ATO调参` 在首次 ATO 档位计算时输出一次，打印 `[ato]` 段实际加载的所有参数，用于确认修改是否生效；
 - `ATO惰行` 在节能惰行进入/退出时输出，记录速度、推荐速度、控制目标、`coastenterband` 和 `coastband`；
-- `ATO档位变化` 在输出档位变化时记录速度、推荐速度、平滑后的控制目标 `target`、经 `accelslewrate` 限斜率后的 `accel`、原始目标加速度 `rawAccel`、期望档位 `desired`、实际输出 `output` 以及是否处于惰行 `coast`；
+- `ATO档位变化` 在输出档位变化时记录速度、推荐速度、平滑后的控制目标 `target`、经 `accelslewrate` 限斜率后的 `accel`、原始目标加速度 `rawAccel`、限制前期望档位 `desired`、低速牵引上限 `powerCap`（0 表示未限制）、实际输出 `output` 以及是否处于惰行 `coast`；
 - `ATO控制状态` 在 ATO 是否真正控制的状态变化时记录；若输出突然归零，先看 `ebState` 或 `atoEngaged`。
-- `ATO保持制动` 在开门施加制动/ATO 停稳保持制动状态变化时记录；AM 停稳等待下一次启动或接管时 `active=True, stoppedWaiting=True`，RM/CM 不输出该制动。示例车辆日志中 ATO 停稳等待时 `ATO 输出` 会显示 `P0 B4`，转入 CM/RM 后显示 `ATO 输出: 无效`。
-- `自动紧急制动` / `超速紧急制动` / `紧急制动缓解` 记录 EB 触发/缓解原因、实测速度、EB 干预速度、扣车与停稳状态、位置、停车点和移动授权；`holdDisplayZero=True` 表示扣车停稳显示归零（不会单独触发 EB），`holdAtStopMoving=True` 表示扣车站内真实移动，`overrun=True` 表示越过移动授权终点。
+- `ATO保持制动` 在开门施加制动/ATO 停稳保持制动状态变化时记录；AM 停稳等待下一次启动或接管时 `active=True, stoppedWaiting=True`，RM/CM 不输出该制动。有扩展制动档位时 `notch` 为扩展档（如 E217 的 `25(扩展)`），无扩展档位时为 `4`；示例车辆日志中 ATO 停稳等待时 `ATO 输出` 同步显示 `P0 B25(扩展)` 或 `P0 B4`，转入 CM/RM 后显示 `ATO 输出: 无效`。
+- `自动紧急制动` / `超速紧急制动` / `紧急制动缓解` 记录 EB 触发/缓解原因、实测速度、EB 干预速度、扣车与停稳状态、位置、停车点和移动授权；`holdDisplayZero=True` 表示扣车停稳显示归零（不会单独触发 EB），`holdAtStopMoving=True` 表示扣车站内真实移动，`overrun=True` 表示越过移动授权终点；`finalOverSpeed=True` 表示由最终显示/覆盖后的有效 EB 干预速度（如 3 km/h 或 0 km/h）兜底触发/保持了自动 EB。
 - `发车指示` 在 M6 状态变化时记录剩余秒数、本次是否已开门、是否到站/要求开门/扣车/ATB 瞬态，用于确认提前显示和开门条件。
 - `ATC重启` / `ATC旁路` 记录系统键请求、开始/完成、取消、进入/恢复旁路以及轨旁识别重置；MAP 日志同时输出 `AtsMode: Bypass` / `Restarting` / `Normal`，`OBCU` 行带 `ats=` 字段，`Identification: head=False, done=False` 表示轨旁识别已重置。重启期间“ATC重启，进行维护”为高优先级闪烁消息，其他消息保留。
 
@@ -563,7 +567,7 @@ AM 会自动退出为 CM；请人工 CM 驾驶至车头离开 `routeBlockZones` 
 
 **快停车前/停稳时异常触发紧急制动**：先查看 `urbalis888-plugin.log` 中的 `自动紧急制动` / `超速紧急制动` / `紧急制动缓解`。扣车停稳显示归零不再单独触发 EB，扣车站内真实移动阈值为 0.5 km/h；若仍触发，按日志中的 `holdAtStopMoving`、`overrun`、`ebZeroTrigger`、`location/stop/MA` 判断是真实移动、越过移动授权终点还是超速。`ATO控制状态` 行记录在自动 EB 判定之前，是否触发 EB 以 `自动紧急制动` 行为准。
 
-**开门/ATO 停稳时没有保持制动，或 RM/CM 下被强制制动**：检查 `ATO保持制动` 与示例车辆日志的 `ATO 输出`。仅 ATO 有效（AM 且无 EB 干预）时输出 B4 保持制动：ATO 停稳等待下一次启动或接管期间持续输出，再次接通 ATO 或转 CM/RM 后解除；RM/CM 下不输出该制动。
+**开门/ATO 停稳时没有保持制动，或 RM/CM 下被强制制动**：检查 `ATO保持制动` 与示例车辆日志的 `ATO 输出`。仅 ATO 有效（AM 且无 EB 干预）时输出保持制动：有扩展制动档位时使用压力大于最大常用制动 50% 的扩展档（E217 为 B25，51.6%），无扩展档位或压力率不可用时为 B4；ATO 停稳等待下一次启动或接管期间持续输出，再次接通 ATO 或转 CM/RM 后解除；RM/CM 下不输出该制动。若扩展测试车仍显示 B4，检查 `[operation] extendedbrakenotches`、车辆 `PressureRates` 以及日志 `ATO制动档位:` 的实际扩展数。
 
 **ATC 重启键按了没反应**：确认使用的是系统键 `F9`（或 `[keys] atcrestart` 配置），并且**持续按住**达到 `atcrestartdelay`（默认 5 秒）；提前松开取消。ATB 激活/到达待激活时拒绝重启；重启期间不响应再次触发。DMI 菜单“重启 → 确认重启”也可触发（等待 5 秒开始）。查看日志中的 `ATC重启:` 行。
 

@@ -192,6 +192,9 @@ ATO 控制调参（时间常数、节能惰行、停车保护和制动档位平�
 | `brakenotchminholdms` | `250` | 制动档位最短保持时间 [ms]（0..2000）；仅抑制制动档位向更轻制动档的减档（降到 0 档不限制），增制动不受限，避免停车保护被延迟 |
 | `brakenotchstepup` | `3` | 扩展制动档位每次最多增档数（1..62）；从惰行/牵引进入扩展制动时先到最轻扩展档，再逐级加档 |
 | `brakenotchstepdown` | `2` | 扩展制动档位每次最多减档数（1..62） |
+| `lowspeedpowerlimit` | `true` | 是否启用低速最大牵引级位限制：低于结束速度时限制最大牵引档位，避免 ATO 满牵引启动；`false` 关闭 |
+| `lowspeedpowerlimitendspeed` | `15.0` | 低速牵引限制的结束速度 [km/h]（1..80）；达到该速度后不再限制 |
+| `lowspeedpowerlimitstartratio` | `0.25` | 0 km/h 时允许的最大牵引档位占最大档位的比例（0.05..1.0）；默认 0.25 即约 25% |
 
 #### 节能惰行（`coasting`）
 
@@ -234,6 +237,29 @@ ATO 控制调参（时间常数、节能惰行、停车保护和制动档位平�
   `stoplookaheadseconds` 只影响距停车点 2m 以外的预判。
 - 常规 8 档制动与扩展 31 档制动共用上述参数；扩展档位只改变可用的细分数，`brakenotchstepup/down`
   仅对扩展档位生效，常规档位仍按每次最多 1 档移动。
+
+#### 低速最大牵引级位限制（`lowspeedpowerlimit`）
+
+参考 `bve-autopilot-lib` 的 `出力力行ノッチ()`：ATO 低速起动时不直接给满牵引，而是按当前速度
+限制最大牵引档位，随速度线性放开：
+
+```text
+ratio = startratio + (1 - startratio) × speed / endspeed     (speed < endspeed)
+maxNotch = max(ceil(最大牵引档位 × ratio), 1)
+输出牵引档位 = min(ATO 选出的牵引档位, maxNotch)
+```
+
+- 默认 `lowspeedpowerlimitendspeed = 15.0`、`lowspeedpowerlimitstartratio = 0.25`：
+  **0 km/h 时最多约 25% 最大牵引档，15 km/h 时放开到 100%，15 km/h 及以上不限制**；
+- 以 E217 扩展牵引（ATO 可用 31 档，6..31）为例：0 km/h 上限 `ceil(31×0.25)=8` 档，
+  7.5 km/h 上限 `ceil(31×0.625)=20` 档，15 km/h 起恢复最多 31 档；
+  未扩展车辆的 5 个手动档在 0 km/h 上限为 `ceil(5×0.25)=2` 档；
+- 兼容布局的扩展牵引不能使用手动曲线（1..M），因此上限不低于 ATO 首档 `M+1`
+  （如 E217 的 6 档）；该限制只作用于牵引档位，不影响制动档位与紧急制动；
+- 档位变化日志 `ATO档位变化` 中的 `powerCap` 为本次限制上限，`0` 表示当前未限制；
+  `desired` 仍是限制前 ATO 期望档位，`output` 是限制后的实际输出；
+- 该限制与 `maxservicedeceleration`、扩展牵引曲线、`powernotchtranslation` 相互独立；
+  需要关闭时设 `lowspeedpowerlimit = false`。
 
 ### `[safety]`
 

@@ -1088,14 +1088,20 @@ static bool manualEbLatched;
             // - ATO 停稳后 ATO 控制脱开、等待下次 ATO 启动或司机接管期间持续输出该制动；
             // - 再次接通 ATO（下一次触发控制）或司机接管（转 CM/RM）后不再保持；
             // - ATP 紧急制动/ATB 到达 EB 干预时不以 ATO 保持制动输出（EB 优先）。
-            var atoHoldBrakeNotch = GetAtoHoldBrakeNotch(vehicleSpec.BrakeNotches);
             var atoHoldBrake = ShouldApplyAtoHoldBrake(driveMode, doorOpen, atoStopHold,
                 ebState != EbState.None, atbArrivalEmergencyBrake, atbActivationEbFlash);
+            // 仅在确实要输出保持制动时才解析扩展保持档，避免每帧读取压力率，
+            // 也避免在 ATO 首次制动前提前触发 ATO制动档位 日志。
+            var atoHoldBrakeNotch = atoHoldBrake
+                ? GetAtoHoldBrakeNotch(vehicleSpec.BrakeNotches)
+                : Math.Min(4, Math.Max(1, vehicleSpec.BrakeNotches));
+            var atoHoldBrakeExtended = atoHoldBrakeNotch >= vehicleSpec.BrakeNotches + 2;
             if (atoHoldBrake != lastAtoHoldBrakeLogged)
             {
                 lastAtoHoldBrakeLogged = atoHoldBrake;
                 PluginLog.Write($"ATO保持制动: active={atoHoldBrake}, doorOpen={doorOpen}, "
-                    + $"stoppedWaiting={atoStopHold}, driveMode={driveMode}, notch={atoHoldBrakeNotch}");
+                    + $"stoppedWaiting={atoStopHold}, driveMode={driveMode}, "
+                    + $"notch={atoHoldBrakeNotch}{(atoHoldBrakeExtended ? "(扩展)" : "")}");
             }
             if (atoControlling)
             {
@@ -1353,7 +1359,8 @@ static bool manualEbLatched;
 
             // 开门施加制动 / ATO 停稳保持制动：仅 ATO 有效（AM）时输出，
             // 且 ATO 停稳等待期间同样持续；RM/CM 不输出该制动。
-            if (atoHoldBrake && handles.BrakeNotch < atoHoldBrakeNotch)
+            if (atoHoldBrake && ATO.ShouldApplyAtoHoldBrakeNotch(
+                    handles.BrakeNotch, atoHoldBrakeNotch, vehicleSpec.BrakeNotches))
             {
                 handles.BrakeNotch = atoHoldBrakeNotch;
             }
@@ -1656,7 +1663,8 @@ static bool manualEbLatched;
             // 该初始无授权显示压成 0；与 CBTC/BM 初始无授权形态保持一致。
             if (signalMode > OperationLevel.IXL
                 && (!localised || !UrbalisState.TrainIdentified)
-                && !BMSignalOverrun)
+                && !BMSignalOverrun
+                && !hasLocalisedBmBeaconAuthority)
             {
                 recommendSpeed_on_dmi = 0;
                 ebSpeed = 3;
@@ -1699,14 +1707,21 @@ static bool manualEbLatched;
                 && signalMode > OperationLevel.IXL
                 && driveMode < DrivingMode.RM
                 && !UrbalisState.OffMode;
+            // 最终有效 EB 干预速度兜底：显示/覆盖逻辑可能把 ebSpeed 压到低于实际车速
+            // （如未识别显示 3km/h），而前面的超速检查使用的是覆盖前的速度；
+            // 此时必须真正施加自动 EB，避免出现“显示 0/3 限制却可继续行车”。
+            var finalOverSpeed = IsEffectiveOverSpeed(UrbalisState.OffMode,
+                UrbalisState.RMRMode, driveMode, signalMode, state.Speed, ebSpeed);
             if (ShouldTriggerAutomaticEb(externalEmergencyBrake,
                     UrbalisState.OffMode, UrbalisState.RMRMode,
                     driveMode, signalMode, state.Speed, ebSpeed,
-                    holdDisplayZero, holdAtStopMoving, movementAuthorityOverrun, ebState))
+                    holdDisplayZero, holdAtStopMoving, movementAuthorityOverrun, ebState)
+                || (finalOverSpeed && !externalEmergencyBrake && ebState == EbState.None))
             {
                 AddEbMessage(5);
                 PluginLog.Write($"自动紧急制动: speed={state.Speed:F2}, ebSpeed={ebSpeed:F2}, "
                     + $"ebZeroTrigger={ebSpeed <= 0 && !holdDisplayZero}, "
+                    + $"finalOverSpeed={finalOverSpeed}, "
                     + $"holdDisplayZero={holdDisplayZero}, holdAtStopMoving={holdAtStopMoving}, "
                     + $"overrun={movementAuthorityOverrun}, hold={holdIndication}, "
                     + $"stopped={StationManager.Stopped}, arrived={StationManager.Arrived}, "
@@ -1721,6 +1736,18 @@ static bool manualEbLatched;
                 targetSpeed = 0;
                 targetDistance = -10;
                 forceHideTargetInfo = true;
+                handles.BrakeNotch = vehicleSpec.BrakeNotches + 1;
+            }
+            else if (finalOverSpeed && !externalEmergencyBrake)
+            {
+                // 已处于自动 EB 且仍超过最终有效干预速度：保持 EB 原因与紧急制动位，
+                // 直到车速降到最终干预速度以下并停稳。
+                ebCauseActive = true;
+                if (ebState == EbState.Automatic)
+                {
+                    UrbalisState.EbLevel = EbLevelState.Intervention;
+                    UrbalisState.EbState = 0;
+                }
                 handles.BrakeNotch = vehicleSpec.BrakeNotches + 1;
             }
             // 已越过移动授权终点时，EB 原因仍在；即使列车已经停稳，
@@ -2829,10 +2856,13 @@ static bool manualEbLatched;
                 && !atbActivationFlash && (doorOpen || atoStoppedWaiting);
         }
 
-        /// <summary>ATO 保持制动档位：沿用原开门施加的 B4，车辆制动档位不足时退到最大常用档。</summary>
+        /// <summary>
+        /// ATO 保持制动档位：有扩展制动档位且车辆压力率可用时使用与 B4 压力对应的扩展档；
+        /// 否则沿用原开门施加的 B4，车辆制动档位不足时退到最大常用档。
+        /// </summary>
         internal static int GetAtoHoldBrakeNotch(int brakeNotches)
         {
-            return Math.Min(4, Math.Max(1, brakeNotches));
+            return ATO.ResolveHoldBrakeNotch(brakeNotches);
         }
 
         /// <summary>
@@ -2854,6 +2884,23 @@ static bool manualEbLatched;
                 && (((ebSpeed <= 0) && !holdDisplayZero)
                     || holdAtStopMoving || movementAuthorityOverrun)
                 && ebState == EbState.None;
+        }
+
+        /// <summary>
+        /// 最终有效 EB 干预速度的超速兜底：当显示/覆盖逻辑把 EB 干预速度压到低于当前车速
+        /// （例如未定位/未识别、BM 初始无授权等显示 3 km/h）时，即使前面的超速检查使用的是
+        /// 覆盖前的较大速度，也必须触发并保持自动紧急制动。OFF/RMR/RM 及以上/IXL 及以下
+        /// 与既有超速触发一致不介入；ebSpeed&lt;=0 的零速触发仍由 ShouldTriggerAutomaticEb 处理。
+        /// </summary>
+        internal static bool IsEffectiveOverSpeed(bool offMode, bool rmrMode,
+            DrivingMode mode, OperationLevel level, double speed, double ebSpeed)
+        {
+            return !offMode && !rmrMode
+                && mode < DrivingMode.RM
+                && level > OperationLevel.IXL
+                && speed > 0
+                && ebSpeed > 0
+                && speed > Math.Floor(ebSpeed);
         }
 
         /// <summary>
