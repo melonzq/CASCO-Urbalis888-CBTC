@@ -105,8 +105,8 @@ namespace Urbalis888 {
         public static bool AtoLowSpeedPowerLimit = true;
         /// <summary>低速牵引限制的结束速度 [km/h]；达到该速度后不限制牵引档位。</summary>
         public static double AtoLowSpeedPowerLimitEndSpeed = 15.0;
-        /// <summary>0 km/h 时最大牵引档位占最大档位的比例（默认 0.25；参考 bve-autopilot-lib）。</summary>
-        public static double AtoLowSpeedPowerLimitStartRatio = 0.25;
+        /// <summary>0 km/h 时最大牵引档位占最大档位的比例（默认 0.5，即 50% 最大档）。</summary>
+        public static double AtoLowSpeedPowerLimitStartRatio = 0.5;
 
         public static double ReverseStepDistance = 5;
 

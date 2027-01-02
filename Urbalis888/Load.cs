@@ -59,6 +59,8 @@ namespace Urbalis888
         private static bool memoryLocalizationEnteredRouteBlockZone;
         /// <summary>记忆定位会话保持 IXL 时忽略 96801/96802 的 BM 升级日志只记录一次。</summary>
         private static bool memoryLocalizationBmHoldLogged;
+        /// <summary>尚未建立定位时忽略 96801/96802 的 BM 升级日志只记录一次。</summary>
+        private static bool unlocalisedBmUpgradeHoldLogged;
         /// <summary>已记录过隐藏 L 图标日志。</summary>
         private static bool memoryLocalizationHiddenLogged;
         /// <summary>BM 停车点（推荐速度使用）与防护点（紧急制动干预使用）。</summary>
@@ -737,6 +739,7 @@ namespace Urbalis888
             memoryLocalizationQuickInitialized = false;
             memoryLocalizationEnteredRouteBlockZone = false;
             memoryLocalizationBmHoldLogged = false;
+            unlocalisedBmUpgradeHoldLogged = false;
             memoryLocalizationHiddenLogged = false;
             // 跳站/复位时同步清除显示状态，避免旧会话的 L 图标残留。
             UrbalisState.MemoryLocalization = MemoryLocalizationState.None;
@@ -1459,9 +1462,22 @@ namespace Urbalis888
         /// 强制/非强制状态，而不是预选模式；也不存在「降级需要司机确认」的提示。
         /// 这里只按设备能力、定位和应答器计数推导级别与驾驶模式。
         /// </remarks>
+        /// <summary>
+        /// 应答器定位累计：有源（96801/96802）与无源（96803）应答器均计数，
+        /// 未定位时累计到 2 个即建立定位并清零计数。
+        /// </summary>
+        internal static void UpdateLocalizationFromBeacons()
+        {
+            if (!localised && BaliseCount >= 2)
+            {
+                localised = true;
+                BaliseCount = 0;
+            }
+        }
+
         internal static void FixIncompatibleModes()
         {
-            if (BaliseCount >= 2) { localised = true; BaliseCount = 0; }
+            UpdateLocalizationFromBeacons();
 
             if (deviceCapability == DeviceCapability.None) signalMode = OperationLevel.IXL;                   // 没有 Urbalis 设备
             if (deviceCapability == DeviceCapability.BaliseOnly && signalMode > OperationLevel.BM && !UrbalisState.RadioFailure) signalMode = OperationLevel.BM; // 没有无线电 → 只能点式（无线故障流程中保持 CBTC 直到 EB 停车后由司机转 RM）

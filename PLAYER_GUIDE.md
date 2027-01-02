@@ -223,7 +223,7 @@ A1/A2/B1/B2 等是 BVE 的 ATS 键位名称，不是键盘字母键。`F9` / `F1
 
 ### 3.3 定位、识别与 CBTC 升级
 
-- 上电默认 **CM CBTC**（写死在车辆插件中的默认，轨旁 JSON 无需写 `initialLevel`）；未定位/未识别时仍保持 CM CBTC（不会自动降为 IXL；按 RM 后为 RM/IXL），EB 干预 3 km/h、推荐速度 0。连续通过两个应答器完成定位。
+- 上电默认 **CM CBTC**（写死在车辆插件中的默认，轨旁 JSON 无需写 `initialLevel`）；未定位/未识别时仍保持 CM CBTC（不会自动降为 IXL；按 RM 后为 RM/IXL），EB 干预 3 km/h、推荐速度 0。连续通过两个应答器完成定位：**有源主/填充应答器（96801/96802）与无源定位 FB（96803）均计入定位，任意组合累计满 2 个即可建立定位**（记忆确认 96804 成功仍按既定记忆定位规则直接建立）。**未建立定位前，即使刷到带移动授权的有源应答器也只累计定位、不升级 BM/CBTC**；定位建立后第 2 个为有源应答器时可当场升级 BM，第 2 个为无源 FB 时保持当前级别，待下一个有源应答器或通信 BM 条件满足后再升级。
 - 定位且完成识别后，若设备具备完整通信能力且无线可用，可从 IXL 原地升级为通信 BM，无需等到下一组主/填充应答器。
 - 头部识别完成：已定位、无线可用、下一闭塞空闲，且车头距下一闭塞起始点小于 JSON 的 `minTrainLength`；小于该长度且在 CBTC 区域外的计轴区段不能用于头部识别。
 - 升级 CBTC：CBTC 移动授权有效、终点在当前位置前方、未被近处信号机升级保护阻止，已定位、头部识别完成、无线可用且处于 CBTC 区域；强制 BM 会阻止自动升级。
@@ -238,6 +238,7 @@ A1/A2/B1/B2 等是 BVE 的 ATS 键位名称，不是键盘字母键。`F9` / `F1
 - 越过信号机后按 RM 只确认越界并清除 EB；需通过前方信号机并重新完成头部识别才可升级 CBTC。
 - CBTC 追车进入前车占用的闭塞时降级通信 BM：占用期间不授予向前移动授权，按无授权显示（EB 干预 3 km/h、推荐 0），不按超速或“越过信号机”处理。
 - 进入 BM 时若尚未取得有效 MA，EB 干预 3 km/h、推荐 0，但不显示“无 ATC 授权开门”。
+- BM 升级要求已建立定位：未定位时刷到带移动授权的有源应答器（96801/96802）不会升级，仅作为 2 个定位计数之一；有源/无源累计满 2 个建立定位后才允许升级。`RadioFailure` 不阻断有源应答器累计定位与定位后的 BM 升级。
 - 已定位且取得主/填充应答器授权的 BM 保持实际 BM 推荐/EB 曲线，不因尚未完成 CBTC 头部识别而强制显示 EB 3 km/h、推荐 0；只有未定位/未识别且无 BM 点式授权时才按 EB 3 km/h 初始限制显示。
 - BM/IXL 不显示轨旁站台计划信息：扣车、允许发车、请求关门、DEP 倒计时、发车时间、下一站和终点站均不显示（下一站 `---`，终点站/目的地 `--`）；车次号和目的地仅在已定位、已识别且通信有效时显示。
 
@@ -354,7 +355,7 @@ departureallowleadseconds = 5
 - **不惰行的场合**：推荐速度正在下降（进站停车曲线、区间限速曲线，`recAccel < -coastmaxreferencerate`）、目标速度仍在上升（尚未到速）、需要制动或速度超过目标时，ATO 不进入/立即退出惰行并正常跟踪/制动；到速稳定后即使前馈仍为小幅正值也会及时回 0 档。因此进站末段仍按推荐速度曲线控制，不会因为节能而冲过停车点。`coasting = false` 可完全关闭惰行。
 - **停车末段平滑**：进站推荐速度仍是 `v = √(2·a_recommend·s)`；ATO 对控制目标下降改为一阶低通（`controltargetfallseconds`），只对超过 `controltargetdropband` 的突降立即跟随；同时用 `accelslewrate` 限制目标加速度变化率。旧停车保护在名义曲线最后几厘米仍会要求接近满制动的问题已修正：默认 `stopmarginmeters = 0` 时，名义 2 km/h/s 曲线所需减速度远低于 `stopguardratio` 阈值，停车保护不会在最后几厘米误触发；一旦保护因真正过快/越过停车点介入，会绕过限斜率/惰行/逐级加档直接输出最大常用制动档，优先保证停车安全。
 - **制动档位防抖**：制动档位带滞回（`brakenotchhysteresis`，默认 5% 最大常用制动压力）和最短保持（`brakenotchminholdms`，默认 250 ms，仅抑制向更轻制动档的减档，降到 0 档不限制）；扩展制动档位从最轻档开始按 `brakenotchstepup/down`（默认 3/2 档）逐级施加和缓解，不再一次跳到高制动档。常规 8 档制动仍每次最多移动 1 档。
-- **低速最大牵引级位限制（默认开启）**：参考 `bve-autopilot-lib` 的 `出力力行ノッチ`，ATO 起动时按速度限制最大牵引档位——0 km/h 最多约 25% 最大牵引档，随速度线性放开，15 km/h 达到 100% 后不再限制；避免 ATO 一起步就满牵引。参数为 `[ato]` 的 `lowspeedpowerlimit` / `lowspeedpowerlimitendspeed` / `lowspeedpowerlimitstartratio`，见 [CONFIG_REFERENCE.md 的 `[ato]` 段](CONFIG_REFERENCE.md#ato)。E217 扩展牵引（6..31）在 0 km/h 最多 P8，7.5 km/h 约为 P20，15 km/h 起放开到 P31；只限制牵引档位，不影响制动。日志 `ATO档位变化` 的 `powerCap` 为当前上限（0 表示未限制）。
+- **低速最大牵引级位限制（默认开启）**：参考 `bve-autopilot-lib` 的 `出力力行ノッチ`，ATO 起动时按速度限制最大牵引档位——**0 km/h 最多 50% 最大牵引档**（参考库原为 25%，本项目默认提高到 50%），随速度线性放开，15 km/h 达到 100% 后不再限制；避免 ATO 一起步就满牵引。参数为 `[ato]` 的 `lowspeedpowerlimit` / `lowspeedpowerlimitendspeed` / `lowspeedpowerlimitstartratio`，见 [CONFIG_REFERENCE.md 的 `[ato]` 段](CONFIG_REFERENCE.md#ato)。E217 扩展牵引（6..31）在 0 km/h 最多 P16，7.5 km/h 约为 P24，15 km/h 起放开到 P31；普通 5 档车 0 km/h 最多 P3。只限制牵引档位，不影响制动。日志 `ATO档位变化` 的 `powerCap` 为当前上限（0 表示未限制）。
 - 所有时间常数与上述参数集中在 `UrbalisConfig.ini` 的 **`[ato]`** 段，默认值见 [CONFIG_REFERENCE.md 的 `[ato]` 段](CONFIG_REFERENCE.md#ato)。首次 ATO 控制会写日志 `ATO调参: ...`，惰行状态变化写 `ATO惰行: active=True/False, ...`，便于确认参数与行为。
 
 ### ATO 扩展制动档位
@@ -482,7 +483,7 @@ BmBlock: currentBlock=... occupied by preceding train, ...
 在 `UrbalisConfig.ini` 中设 `[general] logfile = true`，日志位于 `Urbalis888 插件目录/urbalis888-plugin.log`，每个场景有分隔标题。与 ATO 扩展档位相关的关键行：
 
 ```text
-ATO调参: feedforward=2.00s, speedResponse=1.60s, notchInterval=120ms, accelDeadband=0.12, dirSwitch=0.40, targetRise=1.20s, targetFall=0.20s, targetDropBand=2.00, coast=True (enter=0.50, band=2.00, maxRefRate=0.20), lowSpeedPowerLimit=True (end=15.0km/h, startRatio=0.25), stopLookahead=0.10s, stopMargin=0.00m, stopGuardRatio=0.90, accelSlew=2.00, brakeHyst=0.05, brakeHold=250ms, brakeStep=3/2
+ATO调参: feedforward=2.00s, speedResponse=1.60s, notchInterval=120ms, accelDeadband=0.12, dirSwitch=0.40, targetRise=1.20s, targetFall=0.20s, targetDropBand=2.00, coast=True (enter=0.50, band=2.00, maxRefRate=0.20), lowSpeedPowerLimit=True (end=15.0km/h, startRatio=0.50), stopLookahead=0.10s, stopMargin=0.00m, stopGuardRatio=0.90, accelSlew=2.00, brakeHyst=0.05, brakeHold=250ms, brakeStep=3/2
 ATO惰行: active=True, speed=69.9, rec=70.0, target=70.0, coastEnter=0.50, coastBand=2.00
 ATO制动档位: 常规=8, 压力率=41项(BVE车辆), 配置扩展=31, 实际扩展=31
 ATO牵引档位: 手动=5, 车辆牵引曲线=31, 配置扩展=31, 实际使用=31, 模式=扩展, ATO牵引档位范围=6..31, 手动映射=[]

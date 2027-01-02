@@ -263,17 +263,14 @@ namespace Urbalis888
             {
                 case 96801:
                 case 96802:
-                    // Urbalis 主 / Urbalis 填充
+                    // Urbalis 主 / Urbalis 填充（有源应答器）
+                    // 有源与无源应答器均计入定位：累计 2 个即建立定位。
                     if (!localised) BaliseCount += 1;
+                    UpdateLocalizationFromBeacons();
                     if (signalMode < OperationLevel.BM)
                     {
                         var holdIxl = ShouldHoldIxlForMemoryLocalization();
-                        if (!holdIxl && (mapPlugin == null || !mapPlugin.UpgradeBlockedBySignal))
-                        {
-                            signalMode = OperationLevel.BM;
-                            RMstatus = false;
-                        }
-                        else if (holdIxl)
+                        if (holdIxl)
                         {
                             // 记忆定位会话未完成（确认前/确认失败/未快速初始化）期间，
                             // 库内 96801/96802 不按普通点式 BM 流程提前升级，保持 IXL。
@@ -285,8 +282,25 @@ namespace Urbalis888
                                     + $"(位置={location:F1}, 状态={UrbalisState.MemoryLocalization})");
                             }
                         }
+                        else if (!localised)
+                        {
+                            // 定位尚未建立：有源应答器即使携带移动授权也只参与定位计数，
+                            // 不升级 BM；待累计到 2 个应答器建立定位后才允许升级。
+                            if (!unlocalisedBmUpgradeHoldLogged)
+                            {
+                                unlocalisedBmUpgradeHoldLogged = true;
+                                Log($"{data.Type}: 尚未建立定位（应答器计数 {BaliseCount}/2），不升级 BM");
+                                PluginLog.Write($"定位: 尚未建立定位，忽略 {data.Type} 的 BM 升级 "
+                                    + $"(位置={location:F1}, 计数={BaliseCount}/2)");
+                            }
+                        }
+                        else if (mapPlugin == null || !mapPlugin.UpgradeBlockedBySignal)
+                        {
+                            signalMode = OperationLevel.BM;
+                            RMstatus = false;
+                        }
                     }
-                    if (!UrbalisState.RadioFailure) FixIncompatibleModes();
+                    FixIncompatibleModes();
                     if (signalMode == OperationLevel.BM)
                     {
                         var signalLocation = location + data.Distance;
